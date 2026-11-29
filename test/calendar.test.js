@@ -7,7 +7,7 @@ const coupon = (id, expiry, extra = {}) => ({ id, brand: '스타벅스', name: '
 
 test('one all-day event per usable coupon with two 9:00 alarms', () => {
   const { text, count } = buildCalendar([
-    coupon('a', '2026-12-10', { code: '1234 5678', balance: 30000 }),
+    coupon('a', '2026-12-10', { code: '1234 5678', balance: 30000, memo: '개인 메모' }),
     coupon('used', '2026-12-31', { used: true }),
     coupon('old', '2026-11-01'),
   ], now);
@@ -17,7 +17,7 @@ test('one all-day event per usable coupon with two 9:00 alarms', () => {
   assert.match(text, /UID:a@gifticon-pocket/);
   assert.match(text, /DTSTART;VALUE=DATE:20261210\r\nDTEND;VALUE=DATE:20261211/);
   assert.match(text, /SUMMARY:기프티콘 만료: 스타벅스 아메리카노/);
-  assert.match(text, /DESCRIPTION:쿠폰 번호: 1234 5678\\n잔액: 30\\,000원/);
+  assert.doesNotMatch(text, /1234 5678|잔액|개인 메모/);
   assert.match(text, /TRIGGER:-P2DT15H/);
   assert.match(text, /TRIGGER:PT9H/);
 });

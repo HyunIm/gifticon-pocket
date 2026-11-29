@@ -13,11 +13,13 @@
     "vendor": "node scripts/vendor-tesseract.mjs && node scripts/vendor-zxing.mjs && node scripts/refresh-offline-cache.mjs",
     "test": "node --test test/*.test.js",
     "screenshots": "node scripts/screenshots.mjs",
-    "deploy": "npm run build && bash scripts/publish-gh-pages.sh"
+    "deploy": "npm run build && bash scripts/publish-gh-pages.sh",
+    "test:browser": "node --test test/browser/*.test.js"
   },
   "devDependencies": {
     "@tesseract.js-data/eng": "1.0.0",
     "@tesseract.js-data/kor": "1.0.0",
+    "playwright": "1.65.1",
     "tesseract.js": "7.0.0",
     "tesseract.js-core": "7.0.0",
     "zxing-wasm": "3.1.6"

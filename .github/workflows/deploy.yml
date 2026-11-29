@@ -32,6 +32,14 @@ jobs:
       - name: Build offline file list
         run: npm run build
 
+      - name: Install browser test tools
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Test offline registration in Chromium
+        run: npm run test:browser
+
       - name: Publish dist/ to gh-pages
         run: |
           git config user.name "github-actions[bot]"

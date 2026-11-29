@@ -24,3 +24,11 @@ jobs:
       # The offline file list (dist/sw-manifest.js) is generated at deploy; make sure it builds.
       - name: Build offline file list
         run: npm run build
+
+      - name: Install browser test tools
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Test offline registration in Chromium
+        run: npm run test:browser
