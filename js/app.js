@@ -38,6 +38,7 @@ let returnFocus = null;
 let dialogURLs = [];
 let wakeLock = null;
 // Images waiting to be registered after the current one (multi-select, share, paste).
+const sharedImages = new WeakMap();
 const queue = { files: [], index: 0, total: 0, label: '' };
 
 const dialog = el('dialog', 'coupon-dialog');
@@ -607,9 +608,12 @@ function showDialog() {
 
 async function requestClose() {
   const page = currentPage;
-  if (!page || page.busy) return;
+  if (!page || page.busy || page.saving) return;
   if (page.confirmClose && !(await page.confirmClose())) return;
-  if (currentPage !== page) return;
+  if (currentPage !== page || page.busy || page.saving) return;
+  page.busy = true;
+  await Promise.all([page.sharedFile, ...queue.files].map(removeSharedImage));
+  page.busy = false;
   queue.files = [];
   dialog.close();
 }
@@ -692,7 +696,7 @@ async function writeFromDialog(id, change, message, after) {
   try {
     await mutate(id, change);
     await refresh();
-    if (currentPage === page && dialog.open) after();
+    if (currentPage === page && dialog.open) await after();
     if (message) announce(message);
     return true;
   } catch (error) {
@@ -806,10 +810,12 @@ function editor(record, { file = null, pick = false } = {}) {
   if (!ready) { announce('기기 저장소를 준비하지 못했어요. 페이지를 새로고침해 주세요.'); return; }
   const isNew = !record;
   if (isNew && !file) Object.assign(queue, { files: [], index: 1, total: 1, label: '' });
-  const id = record?.id || crypto.randomUUID();
+  const shared = sharedImages.get(file);
+  const id = record?.id || shared?.id || crypto.randomUUID();
   const queueTitle = () => `${queue.label || '기프티콘 등록'} (${queue.index}/${queue.total})`;
   const title = isNew ? (queue.total > 1 ? queueTitle() : '기프티콘 등록') : '기프티콘 수정';
   const page = { kind: 'editor', id, dirty: Boolean(file), touched: new Set(), autofilled: new Set(), readToken: 0 };
+  page.sharedFile = shared ? file : null;
   page.confirmClose = () => {
     const parts = [];
     if (page.dirty) parts.push('작성 중인 내용이 저장되지 않아요.');
@@ -835,7 +841,8 @@ function editor(record, { file = null, pick = false } = {}) {
   const removeButton = button('이미지 제거', 'button-ghost', () => setImage(null));
   // Several images: register the rest without confirming each one.
   const autoButton = button('', 'auto-button', () => autoRegisterRest({
-    file: image,
+    file: image || page.sharedFile,
+    source: page.sharedFile,
     complete: Boolean(inputs.brand.value.trim() && inputs.name.value.trim() && inputs.expiry.value),
     fields: {
       brand: inputs.brand.value.trim(), name: inputs.name.value.trim(), expiry: inputs.expiry.value,
@@ -1063,9 +1070,15 @@ function editor(record, { file = null, pick = false } = {}) {
   const save = el('button', 'button-primary', isNew ? '등록하기' : '수정 저장');
   save.type = 'submit';
   // 건너뛰기 while more images wait, otherwise 취소.
-  const secondary = button('', 'button-secondary', () => {
-    if (currentPage?.busy) return;
-    if (isNew && queue.files.length) { nextInQueue(); return; }
+  const secondary = button('', 'button-secondary', async () => {
+    if (page.busy || page.saving) return;
+    if (isNew && queue.files.length) {
+      page.busy = true;
+      await removeSharedImage(page.sharedFile);
+      page.busy = false;
+      if (currentPage === page) nextInQueue();
+      return;
+    }
     page.confirmClose().then(ok => {
       if (!ok || currentPage !== page) return;
       page.dirty = false;
@@ -1105,7 +1118,9 @@ function editor(record, { file = null, pick = false } = {}) {
         thumb: changedImage ? thumb : (base.thumb || null),
         updatedAt: Date.now(),
       };
-    }, isNew ? '기프티콘을 등록했어요.' : '수정 내용을 저장했어요.', () => {
+    }, isNew ? '기프티콘을 등록했어요.' : '수정 내용을 저장했어요.', async () => {
+      await removeSharedImage(page.sharedFile);
+      if (currentPage !== page) return;
       page.dirty = false;
       if (isNew && queue.files.length) nextInQueue();
       else if (record) details(id);
@@ -1146,20 +1161,21 @@ async function autoRegisterRest(draft) {
   shell.append(body, actions);
   showDialog();
 
-  const save = async (file, fields, thumb) => {
+  const save = async (file, fields, thumb, source = file) => {
     const now = Date.now();
     const record = {
-      id: crypto.randomUUID(), used: false, createdAt: now, updatedAt: now, memo: '', balance: null, category: '기타',
+      id: sharedImages.get(source)?.id || crypto.randomUUID(), used: false, createdAt: now, updatedAt: now, memo: '', balance: null, category: '기타',
       ...fields, image: await shrinkForStorage(file).catch(() => file), thumb: (await thumb) || (await makeThumbnail(file).catch(() => null)),
     };
     await putMany([record]);
+    await removeSharedImage(source);
     justAdded.add(record.id);
     if (record.code) codes.add(codeDigits(record.code));
     saved++;
   };
   try {
-    if (draft.complete && draft.file) await save(draft.file, draft.fields, draft.thumb);
-    else if (draft.file) review.push(draft.file);
+    if (draft.complete && draft.file) await save(draft.file, draft.fields, draft.thumb, draft.source || draft.file);
+    else if (draft.file) review.push(draft.source || draft.file);
     for (const [i, file] of files.entries()) {
       if (page.stop) { review.push(...files.slice(i)); break; }
       label.textContent = `자동 등록 중… ${i + 1}/${files.length}`;
@@ -1177,6 +1193,8 @@ async function autoRegisterRest(draft) {
       bar.value = i + 1;
     }
   } catch (error) {
+    if (draft.file) review.push(draft.source || draft.file);
+    review.push(...files);
     announce(errorMessage(error));
   } finally {
     page.busy = false;
@@ -1227,6 +1245,9 @@ function details(id) {
   // Many gift coupons can be extended in the store app; record the new date right here.
   if (!record.used && (status === 'expired' || status === 'expiring')) {
     expiryRow.append(button('연장했어요', 'copy-button', () => extendForm(record, expiryRow)));
+  }
+  if (isUsable(status)) {
+    expiryRow.append(button('이 쿠폰만 캘린더에 추가', 'copy-button', () => downloadCalendar([record])));
   }
   row('유효기간', expiryRow);
   if (record.balance != null) {
@@ -2040,11 +2061,11 @@ async function cleanUp(past) {
 function calendarButton() {
   const { count } = buildCalendar(records);
   if (!count) return el('p', 'settings-status', '사용할 수 있는 기프티콘이 없어요.');
-  return button(`캘린더 파일 받기 (${count}개)`, 'button-secondary', downloadCalendar);
+  return button(`캘린더 파일 받기 (${count}개)`, 'button-secondary', () => downloadCalendar());
 }
 
-function downloadCalendar() {
-  const { text } = buildCalendar(records);
+function downloadCalendar(coupons = records) {
+  const { text } = buildCalendar(coupons);
   const link = el('a');
   link.href = URL.createObjectURL(new Blob([text], { type: 'text/calendar;charset=utf-8' }));
   link.download = 'gifticon-pocket-expiry.ics';
@@ -2107,16 +2128,30 @@ async function importBackup(file) {
 /* ---------- start ---------- */
 
 // Files sent from another app's share sheet (Android): the service worker parks them in a cache.
+async function removeSharedImage(file) {
+  const shared = sharedImages.get(file);
+  if (shared) await shared.cache.delete(shared.request).catch(() => {});
+}
+
 async function takeSharedFiles() {
   if (!('caches' in window)) return [];
   const scope = new URL('../', import.meta.url).pathname;
   const cache = await caches.open('gifticon-pocket-share:' + encodeURIComponent(scope));
   const files = [];
+  const registered = new Set(records.map(record => record.id));
   for (const request of await cache.keys()) {
+    const key = new URL(request.url).pathname.split('/').pop();
+    const id = `shared-${key}`;
+    if (registered.has(id)) {
+      await cache.delete(request);
+      continue;
+    }
     const response = await cache.match(request);
+    if (!response) continue;
     const blob = await response.blob();
-    files.push(new File([blob], decodeURIComponent(response.headers.get('X-File-Name') || 'shared'), { type: blob.type }));
-    await cache.delete(request);
+    const file = new File([blob], decodeURIComponent(response.headers.get('X-File-Name') || 'shared'), { type: blob.type });
+    sharedImages.set(file, { cache, request, id });
+    files.push(file);
   }
   return files;
 }
@@ -2330,10 +2365,12 @@ async function start() {
     announce(errorMessage(error));
     return;
   }
-  if (params.has('shared')) {
-    const files = await takeSharedFiles().catch(() => []);
-    if (files.length) startImport(files);
-    else announce('공유한 이미지를 찾지 못했어요. 다시 공유해 주세요.');
+  const shared = await takeSharedFiles().catch(() => []);
+  if (shared.length) {
+    startImport(shared);
+    if (!params.has('shared')) announce('공유한 이미지 등록을 이어서 할 수 있어요.');
+  } else if (params.has('shared')) {
+    announce('공유한 이미지를 찾지 못했어요. 다시 공유해 주세요.');
   } else if (params.get('action') === 'add') {
     editor(null);
   } else {

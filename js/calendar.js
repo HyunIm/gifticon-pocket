@@ -36,8 +36,6 @@ export function buildCalendar(records, now = new Date()) {
     .sort((a, b) => a.expiry.localeCompare(b.expiry))
     .flatMap(record => {
       const title = record.name.startsWith(record.brand) ? record.name : `${record.brand} ${record.name}`;
-      const details = [record.code && `쿠폰 번호: ${record.code}`, record.balance != null && `잔액: ${record.balance.toLocaleString('ko-KR')}원`, record.memo]
-        .filter(Boolean).join('\n');
       const alarm = (trigger, text) => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escape(text)}`, `TRIGGER:${trigger}`, 'END:VALARM'];
       return [
         'BEGIN:VEVENT',
@@ -46,7 +44,6 @@ export function buildCalendar(records, now = new Date()) {
         `DTSTART;VALUE=DATE:${compactDate(record.expiry)}`,
         `DTEND;VALUE=DATE:${nextDay(record.expiry)}`,
         `SUMMARY:${escape(`기프티콘 만료: ${title}`)}`,
-        ...(details ? [`DESCRIPTION:${escape(details)}`] : []),
         'TRANSP:TRANSPARENT',
         // All-day events start at 00:00: 9:00 three days before, and 9:00 on the day.
         ...alarm('-P2DT15H', `3일 후 만료: ${title}`),
